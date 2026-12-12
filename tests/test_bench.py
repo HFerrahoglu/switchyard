@@ -1,6 +1,6 @@
 import pytest
 
-from bench.quant import extract_answer, normalize, summarize, wilson
+from bench.quant import extract_answer, mcnemar, normalize, summarize, wilson
 
 
 @pytest.mark.parametrize(
@@ -32,6 +32,24 @@ def test_wilson_interval_contains_point_estimate():
     assert wilson(0, 0) == (0.0, 0.0)
 
 
+def test_mcnemar_counts_discordant_pairs():
+    rows = [
+        {"id": "1", "quant": "fp8", "correct": True}, {"id": "1", "quant": "fp4", "correct": False},
+        {"id": "2", "quant": "fp8", "correct": True}, {"id": "2", "quant": "fp4", "correct": True},
+        {"id": "3", "quant": "fp8", "correct": False}, {"id": "3", "quant": "fp4", "correct": True},
+    ]
+    only_fp8, only_fp4, p = mcnemar(rows, "fp8", "fp4")
+    assert (only_fp8, only_fp4) == (1, 1)
+    assert p == 1.0
+
+
+def test_mcnemar_flags_one_sided_differences():
+    rows = []
+    for i in range(10):
+        rows += [{"id": str(i), "quant": "a", "correct": True}, {"id": str(i), "quant": "b", "correct": False}]
+    assert mcnemar(rows, "a", "b")[2] < 0.01
+
+
 def test_summary_counts_errors_as_wrong():
     rows = [
         {"quant": "fp8", "dataset": "gsm8k", "error": None, "correct": True, "latency_s": 1.0,
@@ -40,4 +58,4 @@ def test_summary_counts_errors_as_wrong():
     ]
     report = summarize(rows, "m")
     assert "| fp8 | gsm8k | 2 | 50.0% |" in report
-    assert "**fp8** served by: A (1)" in report
+    assert "| fp8 | A | 1 | 100.0% | 1.0 |" in report

@@ -10,6 +10,7 @@ import os
 import random
 import re
 import statistics
+import sys
 import time
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -92,6 +93,17 @@ def wilson(correct: int, n: int, z: float = 1.96) -> tuple[float, float]:
     return centre - half, centre + half
 
 
+def mcnemar(rows: list[dict], a: str, b: str) -> tuple[int, int, float]:
+    results = defaultdict(dict)
+    for row in rows:
+        results[row["id"]][row["quant"]] = bool(row.get("correct"))
+    only_a = sum(1 for r in results.values() if r.get(a) and not r.get(b))
+    only_b = sum(1 for r in results.values() if r.get(b) and not r.get(a))
+    n = only_a + only_b
+    tail = sum(math.comb(n, k) for k in range(min(only_a, only_b) + 1)) / 2**n if n else 0.5
+    return only_a, only_b, min(1.0, 2 * tail)
+
+
 async def call(http: httpx.AsyncClient, body: dict) -> tuple[dict | None, str | None, float]:
     error = None
     for attempt in range(4):
@@ -165,14 +177,29 @@ def summarize(rows: list[dict], model: str) -> str:
             f"| {len(group) - len(done)} | {latency:.1f} | {tokens:.0f} | {cost:.4f} |"
         )
 
-    providers = defaultdict(lambda: defaultdict(int))
+    quants = sorted({row["quant"] for row in rows})
+    if len(quants) == 2:
+        a, b = quants
+        only_a, only_b, p = mcnemar(rows, a, b)
+        lines += [
+            "",
+            f"Paired on the same problems: only {a} correct {only_a}, only {b} correct {only_b}, "
+            f"exact McNemar p = {p:.2f}.",
+        ]
+
+    providers = defaultdict(list)
     for row in rows:
         if row.get("provider"):
-            providers[row["quant"]][row["provider"]] += 1
-    lines.append("")
-    for quant, counts in sorted(providers.items()):
-        served = ", ".join(f"{name} ({n})" for name, n in sorted(counts.items(), key=lambda kv: -kv[1]))
-        lines.append(f"- **{quant}** served by: {served}")
+            providers[(row["quant"], row["provider"])].append(row)
+    lines += [
+        "",
+        "| quantization | provider | n | accuracy | median latency (s) |",
+        "|---|---|---|---|---|",
+    ]
+    for (quant, provider), group in sorted(providers.items(), key=lambda kv: (kv[0][0], -len(kv[1]))):
+        accuracy = sum(r["correct"] for r in group) / len(group)
+        latency = statistics.median(r["latency_s"] for r in group)
+        lines.append(f"| {quant} | {provider} | {len(group)} | {accuracy:.1%} | {latency:.1f} |")
     return "\n".join(lines) + "\n"
 
 
@@ -205,7 +232,16 @@ def main() -> None:
     parser.add_argument("--concurrency", type=int, default=8)
     parser.add_argument("--timeout", type=float, default=300)
     parser.add_argument("--dry-run", action="store_true", help="load the problems and exit")
+    parser.add_argument("--report", type=Path, help="rebuild the report from an existing results .jsonl")
     args = parser.parse_args()
+
+    sys.stdout.reconfigure(encoding="utf-8")
+    if args.report:
+        rows = [json.loads(line) for line in args.report.read_text(encoding="utf-8").splitlines()]
+        report = summarize(rows, args.model)
+        args.report.with_suffix(".md").write_text(report, encoding="utf-8")
+        print(report)
+        return
 
     load_env()
     if args.dry_run:
