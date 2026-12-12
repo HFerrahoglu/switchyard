@@ -105,6 +105,16 @@ def test_mcnemar_counts_discordant_pairs():
     assert p == 1.0
 
 
+def test_failed_requests_are_left_out_of_paired_comparisons():
+    rows = [
+        {"id": "1", "arm": "fp8", "correct": True, "error": None},
+        {"id": "1", "arm": "fp4", "error": "budget"},
+        {"id": "2", "arm": "fp8", "correct": True, "error": None},
+        {"id": "2", "arm": "fp4", "correct": False, "error": None},
+    ]
+    assert mcnemar(rows, "fp8", "fp4")[:2] == (1, 0)
+
+
 def test_mcnemar_flags_one_sided_differences():
     rows = []
     for i in range(10):

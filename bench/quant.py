@@ -17,7 +17,18 @@ from pathlib import Path
 
 import httpx
 
-from bench.tasks import GRADERS, Item, aime_items, code_items, extract_answer, longctx_items, math_items, normalize
+from bench.tasks import (
+    GRADERS,
+    Item,
+    aime_items,
+    code_items,
+    extract_answer,
+    longctx_items,
+    math_items,
+    normalize,
+    regrade,
+    sub_ids,
+)
 
 __all__ = ["extract_answer", "mcnemar", "normalize", "paired_difference", "summarize", "wilson"]
 
@@ -57,9 +68,11 @@ def wilson(correct: int, n: int, z: float = 1.96) -> tuple[float, float]:
 def mcnemar(rows: list[dict], a: str, b: str) -> tuple[int, int, float]:
     results = defaultdict(dict)
     for row in rows:
-        results[(row["id"], row.get("sample", 0))][arm_of(row)] = bool(row.get("correct"))
-    only_a = sum(1 for r in results.values() if r.get(a) and not r.get(b))
-    only_b = sum(1 for r in results.values() if r.get(b) and not r.get(a))
+        if not row.get("error"):
+            results[(row["id"], row.get("sample", 0))][arm_of(row)] = bool(row.get("correct"))
+    pairs = [r for r in results.values() if a in r and b in r]
+    only_a = sum(1 for r in pairs if r[a] and not r[b])
+    only_b = sum(1 for r in pairs if r[b] and not r[a])
     n = only_a + only_b
     tail = sum(math.comb(n, k) for k in range(min(only_a, only_b) + 1)) / 2**n if n else 0.5
     return only_a, only_b, min(1.0, 2 * tail)
@@ -68,7 +81,8 @@ def mcnemar(rows: list[dict], a: str, b: str) -> tuple[int, int, float]:
 def paired_difference(rows: list[dict], a: str, b: str, iters: int = 4000, seed: int = 0) -> tuple[float, float, float]:
     scores = defaultdict(lambda: defaultdict(list))
     for row in rows:
-        scores[problem_of(row)][arm_of(row)].append(bool(row.get("correct")))
+        if not row.get("error"):
+            scores[problem_of(row)][arm_of(row)].append(bool(row.get("correct")))
     diffs = [
         statistics.mean(s[a]) - statistics.mean(s[b])
         for s in scores.values()
@@ -113,8 +127,9 @@ def summarize(rows: list[dict], model: str) -> str:
     if len(arms) == 2:
         a, b = arms
         lines += ["", f"Paired comparison, {a} − {b}:", ""]
-        for dataset in sorted({row["dataset"] for row in rows}):
-            subset = [r for r in rows if r["dataset"] == dataset]
+        datasets = sorted({row["dataset"] for row in rows})
+        for dataset in [*datasets, "all"] if len(datasets) > 1 else datasets:
+            subset = rows if dataset == "all" else [r for r in rows if r["dataset"] == dataset]
             only_a, only_b, p = mcnemar(subset, a, b)
             diff, low, high = paired_difference(subset, a, b)
             lines.append(
@@ -178,9 +193,12 @@ async def solve(http, sem, args, budget: Budget, grade, arm: str, sample: int, i
         "problem": item.id, "dataset": item.dataset, "arm": arm, "sample": sample,
         "reasoning": args.reasoning, "error": None,
     }
+    def failed(error: str) -> list[dict]:
+        return [{**base, "id": sub, "error": error} for sub in sub_ids(item)]
+
     async with sem:
         if budget.exhausted():
-            return [{**base, "id": item.id, "error": "budget"}]
+            return failed("budget")
         body = {
             "model": args.model,
             "messages": item.messages,
@@ -194,7 +212,7 @@ async def solve(http, sem, args, budget: Budget, grade, arm: str, sample: int, i
         data, error, latency = await call(http, body)
 
     if not data:
-        return [{**base, "id": item.id, "error": error}]
+        return failed(error)
     usage = data.get("usage") or {}
     budget.spent += usage.get("cost") or 0
     choice = data["choices"][0]
@@ -283,7 +301,8 @@ def main() -> None:
 
     sys.stdout.reconfigure(encoding="utf-8")
     if args.report:
-        rows = [json.loads(line) for line in args.report.read_text(encoding="utf-8").splitlines()]
+        rows = regrade([json.loads(line) for line in args.report.read_text(encoding="utf-8").splitlines()])
+        args.report.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
         report = summarize(rows, args.model)
         args.report.with_suffix(".md").write_text(report, encoding="utf-8")
         print(report)

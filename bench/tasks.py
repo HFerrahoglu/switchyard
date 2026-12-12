@@ -105,13 +105,26 @@ def math_items(n_gsm8k: int, n_math: int, seed: int) -> list[Item]:
     return rng.sample(gsm8k, min(n_gsm8k, len(gsm8k))) + rng.sample(math500, min(n_math, len(math500)))
 
 
+def aime_answer(answer: object) -> str:
+    """AIME answers are integers from 0 to 999; some datasets add LaTeX such as 336^\\circ."""
+    return normalize(re.search(r"\d+", str(answer)).group(0))
+
+
 def aime_items() -> list[Item]:
     rows = [r["row"] for r in json.loads(fetch("aime2024.json").read_text(encoding="utf-8"))["rows"]]
-    items = [math_item(f"aime2024/{r['id']}", "aime2024", r["problem"], str(r["answer"])) for r in rows]
+    items = [math_item(f"aime2024/{r['id']}", "aime2024", r["problem"], aime_answer(r["answer"])) for r in rows]
     for part in ("I", "II"):
         for i, r in enumerate(read_jsonl(f"aime2025-{part}.jsonl"), 1):
-            items.append(math_item(f"aime2025/{part}-{i}", "aime2025", r["question"], str(r["answer"])))
+            items.append(math_item(f"aime2025/{part}-{i}", "aime2025", r["question"], aime_answer(r["answer"])))
     return items
+
+
+def regrade(rows: list[dict]) -> list[dict]:
+    for row in rows:
+        if row["dataset"].startswith("aime") and row.get("expected") is not None and not row.get("error"):
+            row["expected"] = aime_answer(row["expected"])
+            row["correct"] = row.get("predicted") == row["expected"]
+    return rows
 
 
 def grade_math(item: Item, text: str) -> list[Graded]:
@@ -209,6 +222,12 @@ def grade_longctx(item: Item, text: str) -> list[Graded]:
         Graded(f"{item.id}/{key}", str(answer.get(key, "")).strip() == value, answer.get(key), f"depth {item.extra['depth'][key]}")
         for key, value in item.expected.items()
     ]
+
+
+def sub_ids(item: Item) -> list[str]:
+    if item.dataset.startswith("kv-"):
+        return [f"{item.id}/{key}" for key in item.expected]
+    return [item.id]
 
 
 GRADERS = {"math": grade_math, "aime": grade_math, "code": grade_code, "longctx": grade_longctx}
