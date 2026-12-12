@@ -1,0 +1,43 @@
+upstreams:
+  openrouter:
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+  ollama:
+    base_url: http://localhost:11434/v1
+    timeout: 120
+
+# Prices are USD per 1M tokens and only used for spend tracking.
+tiers:
+  fast:
+    - upstream: openrouter
+      model: deepseek/deepseek-v4.1-flash-1017
+      price: {input: 0.078, output: 0.235}
+      extra:
+        provider: {quantizations: [fp8], data_collection: deny}
+    - upstream: ollama
+      model: gpt-oss:20b
+  strong:
+    - upstream: openrouter
+      model: anthropic/claude-sonnet-5.5
+      price: {input: 2.0, output: 10.0}
+    - upstream: openrouter
+      model: z-ai/glm-5.3
+      price: {input: 0.07, output: 1.40}
+      extra:
+        provider: {data_collection: deny}
+
+routing:
+  default: fast
+  rules:
+    - tier: strong
+      min_tokens: 12000
+    - tier: strong
+      keywords: [refactor, architecture, debug, prove]
+
+budget:
+  daily_usd: 2.0
+
+cache:
+  ttl_seconds: 3600
+
+database: switchyard.db
