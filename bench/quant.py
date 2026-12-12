@@ -29,6 +29,7 @@ from bench.tasks import (
     regrade,
     sub_ids,
 )
+from switchyard.config import load_env
 
 __all__ = ["extract_answer", "mcnemar", "normalize", "paired_difference", "summarize", "wilson"]
 
@@ -36,15 +37,6 @@ ROOT = Path(__file__).resolve().parent.parent
 RESULTS = ROOT / "bench" / "results"
 OPENROUTER = "https://openrouter.ai/api/v1/chat/completions"
 RETRYABLE = {408, 429, 500, 502, 503, 504}
-
-
-def load_env(path: Path = ROOT / ".env") -> None:
-    if not path.exists():
-        return
-    for line in path.read_text(encoding="utf-8").splitlines():
-        key, sep, value = line.partition("=")
-        if sep and not key.strip().startswith("#"):
-            os.environ.setdefault(key.strip(), value.strip().strip("'\""))
 
 
 def arm_of(row: dict) -> str:
@@ -339,7 +331,7 @@ def main() -> None:
         print(report)
         return
 
-    load_env()
+    load_env(ROOT / ".env")
     if args.dry_run:
         items = build_items(args)
         total = len(items) * len(args.arms) * args.samples

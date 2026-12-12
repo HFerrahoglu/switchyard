@@ -214,4 +214,5 @@ def test_stats_group_spend_by_model(make):
     client.post(URL, json=ask())
     stats = {row["model"]: row for row in client.get("/stats").json()["models"]}
     assert stats["small"]["errors"] == 1
+    assert stats["small"]["truncated"] == 0
     assert stats["small-backup"]["cost"] == pytest.approx(0.002)

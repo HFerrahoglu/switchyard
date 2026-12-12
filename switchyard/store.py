@@ -52,7 +52,7 @@ class Store:
     def stats(self) -> list[dict]:
         rows = self.db.execute(
             """
-            select model, count(*), sum(cached), sum(status != 200), sum(finish_reason = 'length'),
+            select model, count(*), sum(cached), sum(status != 200), coalesce(sum(finish_reason = 'length'), 0),
                    sum(prompt_tokens), sum(completion_tokens),
                    round(sum(cost), 6), cast(avg(latency_ms) as integer)
             from requests where ts >= ?

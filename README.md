@@ -18,7 +18,7 @@ Point any OpenAI client (the `openai` SDK, OpenCode, Cline, ...) at it and use `
 ```bash
 uv sync
 cp config.example.yaml config.yaml
-export OPENROUTER_API_KEY=sk-or-...
+echo "OPENROUTER_API_KEY=sk-or-..." > .env   # or export it
 uv run switchyard -c config.yaml
 ```
 
