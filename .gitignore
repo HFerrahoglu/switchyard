@@ -5,3 +5,4 @@ __pycache__/
 *.db
 .env
 config.yaml
+bench/data/
