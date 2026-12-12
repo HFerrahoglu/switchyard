@@ -71,8 +71,21 @@ OpenRouter serves the same open-weight model from many providers at different pr
 
 Full report with the per-provider breakdown: [`bench/results/20261212-023706-quant.md`](bench/results/20261212-023706-quant.md). Raw per-request results are in the matching `.jsonl`.
 
+### With reasoning enabled
+
+I repeated the comparison on the 311 MATH-500 problems with `reasoning: {effort: "high"}`.
+
+|  | fp8 | fp4 |
+|---|---|---|
+| Accuracy | 94.2% (91.0–96.3) | 93.9% (90.7–96.1) |
+| Median reasoning tokens | 165 | 215 |
+| Cost of the run | $0.087 | $0.070 |
+
+Again no difference: one problem was solved only through fp8 and none only through fp4. The catch is that the model kept its reasoning short even at high effort, and accuracy matched the non-reasoning run, so this still does not test long reasoning chains. Report: [`bench/results/20261212-025041-quant.md`](bench/results/20261212-025041-quant.md).
+
 ```bash
 uv run python bench/quant.py --gsm8k 1319 --math 311 --concurrency 16
+uv run python bench/quant.py --gsm8k 0 --math 311 --reasoning high --max-tokens 16384 --concurrency 16
 ```
 
 The script reads `OPENROUTER_API_KEY` from the environment or a `.env` file.
@@ -86,7 +99,7 @@ uv run pytest
 ## Roadmap
 
 - [x] Benchmark: the same model served by fp4 and fp8 providers on OpenRouter
-- [ ] Repeat the fp4 / fp8 comparison with reasoning enabled and on coding tasks
+- [ ] Repeat the fp4 / fp8 comparison on coding tasks and on problems that need long reasoning
 - [ ] Benchmark: routing savings compared with always using the strong tier
 - [ ] Self-hosted vLLM upstream on RunPod
 - [ ] LLM-based difficulty classifier
