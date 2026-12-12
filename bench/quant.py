@@ -265,10 +265,26 @@ def build_items(args) -> list[Item]:
     ]
 
 
+def key_remaining(key: str) -> float | None:
+    response = httpx.get("https://openrouter.ai/api/v1/key", headers={"Authorization": f"Bearer {key}"}, timeout=30)
+    response.raise_for_status()
+    return response.json()["data"].get("limit_remaining")
+
+
+def check_budget(remaining: float | None, max_cost: float | None) -> None:
+    if remaining is None:
+        return
+    if max_cost is None:
+        raise SystemExit(f"This key has ${remaining:.2f} left; pass --max-cost to set how much this run may spend.")
+    if max_cost > remaining:
+        raise SystemExit(f"--max-cost ${max_cost:.2f} is more than the ${remaining:.2f} left on this key.")
+
+
 async def run(args) -> list[dict]:
     key = os.environ.get("OPENROUTER_API_KEY")
     if not key:
         raise SystemExit("OPENROUTER_API_KEY is not set; add it to .env")
+    check_budget(key_remaining(key), args.max_cost)
     items = build_items(args)
     grade = GRADERS[args.task]
     sem = asyncio.Semaphore(args.concurrency)

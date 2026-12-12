@@ -142,6 +142,17 @@ def test_reference_arm_without_any_answers_is_skipped():
     assert "Paired comparison against a" in summarize(rows, "m", order=["dead", "a", "b", "c"])
 
 
+def test_runs_must_fit_within_the_key_limit():
+    from bench.quant import check_budget
+
+    check_budget(None, None)
+    check_budget(0.93, 0.5)
+    with pytest.raises(SystemExit, match="more than"):
+        check_budget(0.93, 2.0)
+    with pytest.raises(SystemExit, match="--max-cost"):
+        check_budget(0.93, None)
+
+
 def test_truncated_responses_are_counted():
     rows = [{"id": "1", "dataset": "d", "arm": "a", "error": None, "correct": False, "latency_s": 1.0,
              "completion_tokens": 8192, "finish_reason": "length", "provider": "P"}]
