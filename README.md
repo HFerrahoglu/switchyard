@@ -6,7 +6,7 @@ Point any OpenAI client (the `openai` SDK, OpenCode, Cline, ...) at it and use `
 
 ## Features
 
-- **Tiered routing**: rules on prompt size, tool use and keywords pick a tier (`fast`, `strong`, ...). Clients can also ask for a tier by name.
+- **Tiered routing**: rules on prompt size, tool use and keywords pick a tier (`fast`, `strong`, ...). Requests no rule matches can be labelled easy or hard by a cheap classifier model. Clients can also ask for a tier by name.
 - **Fallback**: each tier is an ordered list of targets. Connection errors, timeouts, rejected upstream keys, 429s and 5xx move on to the next one; other 4xx errors mean the request itself is wrong and are returned as-is.
 - **Any OpenAI-compatible upstream**: OpenRouter, a self-hosted vLLM server, Ollama. Per-target `extra` fields are merged into the request body, e.g. OpenRouter provider preferences.
 - **Streaming**: SSE is relayed untouched, and token usage is read from the final chunk.
@@ -28,13 +28,15 @@ curl http://127.0.0.1:8080/v1/chat/completions \
   -d '{"model": "auto", "messages": [{"role": "user", "content": "hi"}]}'
 ```
 
-Response headers show what happened: `x-switchyard-tier`, `x-switchyard-model` and `x-switchyard-cache`.
+Response headers show what happened: `x-switchyard-tier`, `x-switchyard-route` (`explicit`, `rule`, `classifier` or `default`), `x-switchyard-model` and `x-switchyard-cache`.
 
 Set `SWITCHYARD_API_KEY` to require `Authorization: Bearer <key>` on requests. Send `x-switchyard-cache: force` to cache a request regardless of temperature, or `x-switchyard-cache: bypass` to skip the cache.
 
 ## Configuration
 
-See [`config.example.yaml`](config.example.yaml). Rules are checked in order and the first match wins; if none match, the default tier is used.
+See [`config.example.yaml`](config.example.yaml). Rules are checked in order and the first match wins. If none match and a `classifier` is configured, the gateway asks that model whether the last user message is easy or hard and routes hard ones to its `hard_tier`; otherwise, or if the classifier fails, the default tier is used.
+
+With reasoning turned off, DeepSeek V4.1 Flash answers the classifier prompt with a single token in about half a second, for roughly $0.00001 per request. Classifier calls are logged and appear in `/stats` like any other model.
 
 | Rule field | Matches when |
 |---|---|
@@ -48,7 +50,7 @@ See [`config.example.yaml`](config.example.yaml). Rules are checked in order and
 |---|---|---|
 | POST | `/v1/chat/completions` | OpenAI chat completions, streaming or not |
 | GET | `/v1/models` | `auto` plus the configured tiers |
-| GET | `/stats` | today's spend and truncation counts by model, and by serving provider |
+| GET | `/stats` | today's spend and truncation counts by tier and model (classifier calls included), and by serving provider |
 | GET | `/healthz` | liveness check |
 
 ## Benchmark: does fp4 hurt quality?
@@ -152,6 +154,6 @@ uv run pytest
 - [x] Pin individual providers on the same problems
 - [x] Record `finish_reason` in the gateway and show truncation rates per model and provider in `/stats`
 - [ ] Rerun the reasoning-heavy tasks with larger token budgets and more prompts per provider
-- [ ] Benchmark: routing savings compared with always using the strong tier
 - [ ] Self-hosted vLLM upstream on RunPod
-- [ ] LLM-based difficulty classifier
+- [x] LLM-based difficulty classifier
+- [ ] Benchmark: routing savings and quality with the classifier against always using the strong tier

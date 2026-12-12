@@ -10,10 +10,16 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from .config import Config, Target
-from .router import pick_tier
+from .router import last_user_text, route
 from .store import Store
 
 FALLTHROUGH = {401, 403, 408, 409, 425, 429, 500, 502, 503, 504}
+CLASSIFY_PROMPT = (
+    "Decide whether answering the user request well needs a strong model. "
+    "Reply with exactly one word: easy or hard. "
+    "hard: multi-step reasoning, non-trivial code, math, careful analysis. "
+    "easy: chit-chat, simple facts, short rewrites, formatting."
+)
 
 
 def authorized(header: str, api_key: str) -> bool:
@@ -30,8 +36,13 @@ def merge(seen: dict, chunk: dict) -> dict:
     return seen
 
 
-def meta(tier: str, model: str, cache: str = "miss") -> dict:
-    return {"x-switchyard-tier": tier, "x-switchyard-model": model, "x-switchyard-cache": cache}
+def meta(tier: str, how: str, model: str, cache: str = "miss") -> dict:
+    return {
+        "x-switchyard-tier": tier,
+        "x-switchyard-route": how,
+        "x-switchyard-model": model,
+        "x-switchyard-cache": cache,
+    }
 
 
 def create_app(cfg: Config, client: httpx.AsyncClient | None = None) -> FastAPI:
@@ -83,6 +94,27 @@ def create_app(cfg: Config, client: httpx.AsyncClient | None = None) -> FastAPI:
             return target, response, started
         raise HTTPException(502, detail={"error": "all upstreams failed", "attempts": errors})
 
+    async def classify(body: dict) -> str:
+        classifier = cfg.classifier
+        request = {
+            "messages": [
+                {"role": "system", "content": CLASSIFY_PROMPT},
+                {"role": "user", "content": last_user_text(body)[:4000]},
+            ],
+            "temperature": 0,
+            "max_tokens": 5,
+        }
+        started = time.perf_counter()
+        try:
+            response = await http.send(prepare(classifier.target, request))
+            data = response.json() if response.status_code == 200 else {}
+        except (httpx.HTTPError, ValueError):
+            record("classifier", classifier.target, 0, started)
+            return cfg.default_tier
+        record("classifier", classifier.target, response.status_code, started, merge({}, data))
+        answer = ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+        return classifier.hard_tier if answer.strip().lower().startswith("hard") else cfg.default_tier
+
     async def relay(response: httpx.Response, tier: str, target: Target, started: float):
         seen: dict = {}
         try:
@@ -124,11 +156,14 @@ def create_app(cfg: Config, client: httpx.AsyncClient | None = None) -> FastAPI:
         except ValueError:
             raise HTTPException(400, "body must be JSON") from None
         try:
-            tier = pick_tier(cfg, body)
+            tier, how = route(cfg, body)
         except KeyError:
             raise HTTPException(404, f"unknown model {body.get('model')!r}, use 'auto' or one of {sorted(cfg.tiers)}") from None
         if cfg.daily_budget is not None and store.spent_today() >= cfg.daily_budget:
             raise HTTPException(429, "daily budget exhausted")
+        if tier is None and cfg.classifier:
+            tier, how = await classify(body), "classifier"
+        tier = tier or cfg.default_tier
 
         stream = bool(body.get("stream"))
         cache_mode = request.headers.get("x-switchyard-cache")
@@ -141,14 +176,14 @@ def create_app(cfg: Config, client: httpx.AsyncClient | None = None) -> FastAPI:
                 ts=time.time(), tier=tier, upstream="cache", model=model, prompt_tokens=0,
                 completion_tokens=0, cost=0.0, latency_ms=0, status=200, cached=1,
             )
-            return JSONResponse(hit, headers=meta(tier, model, "hit"))
+            return JSONResponse(hit, headers=meta(tier, how, model, "hit"))
 
         target, response, started = await first_available(tier, body)
         if stream and response.status_code == 200:
             return StreamingResponse(
                 relay(response, tier, target, started),
                 media_type="text/event-stream",
-                headers=meta(tier, target.model),
+                headers=meta(tier, how, target.model),
             )
 
         content = await response.aread()
@@ -168,7 +203,7 @@ def create_app(cfg: Config, client: httpx.AsyncClient | None = None) -> FastAPI:
             content,
             status_code=response.status_code,
             media_type=response.headers.get("content-type", "application/json"),
-            headers=meta(tier, target.model),
+            headers=meta(tier, how, target.model),
         )
 
     return app

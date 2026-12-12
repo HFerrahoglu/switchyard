@@ -5,7 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from switchyard.app import create_app
-from switchyard.config import Config, Target, Upstream
+from switchyard.config import Classifier, Config, Rule, Target, Upstream
 
 URL = "/v1/chat/completions"
 
@@ -31,14 +31,14 @@ def ask(**extra):
 @pytest.fixture
 def make(tmp_path):
     def factory(handler, **overrides):
-        cfg = Config(
-            upstreams={"primary": Upstream("http://primary"), "backup": Upstream("http://backup")},
-            tiers={"fast": [Target("primary", "small", 1.0, 2.0), Target("backup", "small-backup", 1.0, 2.0)]},
-            rules=[],
-            default_tier="fast",
-            db_path=str(tmp_path / "test.db"),
-            **overrides,
-        )
+        settings = {
+            "upstreams": {"primary": Upstream("http://primary"), "backup": Upstream("http://backup")},
+            "tiers": {"fast": [Target("primary", "small", 1.0, 2.0), Target("backup", "small-backup", 1.0, 2.0)]},
+            "rules": [],
+            "default_tier": "fast",
+            "db_path": str(tmp_path / "test.db"),
+        }
+        cfg = Config(**{**settings, **overrides})
         calls = []
 
         def spy(request):
@@ -216,3 +216,46 @@ def test_stats_group_spend_by_model(make):
     assert stats["small"]["errors"] == 1
     assert stats["small"]["truncated"] == 0
     assert stats["small-backup"]["cost"] == pytest.approx(0.002)
+
+
+def judged(verdict):
+    def handler(request):
+        model = json.loads(request.content)["model"]
+        if model == "judge":
+            if verdict is None:
+                return httpx.Response(500)
+            return httpx.Response(200, json={**completion("judge", 20, 1), "choices": [{"message": {"content": verdict}}]})
+        return ok(request)
+
+    return handler
+
+
+CLASSIFIED = {
+    "tiers": {"fast": [Target("primary", "small")], "strong": [Target("primary", "big")]},
+    "classifier": Classifier(Target("primary", "judge", 1.0, 2.0), hard_tier="strong"),
+}
+
+
+@pytest.mark.parametrize(("verdict", "model"), [("hard", "big"), ("Hard.", "big"), ("easy", "small"), (None, "small")])
+def test_classifier_picks_the_tier_for_unmatched_auto_requests(make, verdict, model):
+    client, calls = make(judged(verdict), **CLASSIFIED)
+    r = client.post(URL, json=ask())
+    assert r.json()["model"] == model
+    assert r.headers["x-switchyard-route"] == "classifier"
+    assert [json.loads(c.content)["model"] for c in calls] == ["judge", model]
+
+
+def test_classifier_cost_is_tracked(make):
+    client, _ = make(judged("easy"), **CLASSIFIED)
+    client.post(URL, json=ask())
+    stats = {row["model"]: row for row in client.get("/stats").json()["models"]}
+    assert stats["judge"]["cost"] == pytest.approx(0.000022)
+    assert stats["judge"]["tier"] == "classifier"
+
+
+def test_rules_and_explicit_tiers_skip_the_classifier(make):
+    client, calls = make(judged("easy"), rules=[Rule("strong", keywords=("prove",))], **CLASSIFIED)
+    by_rule = client.post(URL, json={"model": "auto", "messages": [{"role": "user", "content": "prove it"}]})
+    explicit = client.post(URL, json=ask(model="fast"))
+    assert (by_rule.headers["x-switchyard-route"], explicit.headers["x-switchyard-route"]) == ("rule", "explicit")
+    assert all(json.loads(c.content)["model"] != "judge" for c in calls)

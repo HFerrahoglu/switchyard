@@ -34,12 +34,19 @@ class Rule:
     has_tools: bool | None = None
 
 
+@dataclass(frozen=True)
+class Classifier:
+    target: Target
+    hard_tier: str
+
+
 @dataclass
 class Config:
     upstreams: dict[str, Upstream]
     tiers: dict[str, list[Target]]
     rules: list[Rule]
     default_tier: str
+    classifier: Classifier | None = None
     daily_budget: float | None = None
     cache_ttl: int = 0
     db_path: str = "switchyard.db"
@@ -56,6 +63,17 @@ def load_env(path: str | Path = ".env") -> None:
             os.environ.setdefault(key.strip(), value.strip().strip("'\""))
 
 
+def target(raw: dict) -> Target:
+    price = raw.get("price", {})
+    return Target(
+        upstream=raw["upstream"],
+        model=raw["model"],
+        price_in=price.get("input", 0.0),
+        price_out=price.get("output", 0.0),
+        extra=raw.get("extra", {}),
+    )
+
+
 def load(path: str | Path) -> Config:
     raw = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
 
@@ -67,19 +85,7 @@ def load(path: str | Path) -> Config:
         )
         for name, u in raw["upstreams"].items()
     }
-    tiers = {
-        name: [
-            Target(
-                upstream=t["upstream"],
-                model=t["model"],
-                price_in=t.get("price", {}).get("input", 0.0),
-                price_out=t.get("price", {}).get("output", 0.0),
-                extra=t.get("extra", {}),
-            )
-            for t in targets
-        ]
-        for name, targets in raw["tiers"].items()
-    }
+    tiers = {name: [target(t) for t in targets] for name, targets in raw["tiers"].items()}
     routing = raw.get("routing", {})
     rules = [
         Rule(
@@ -91,12 +97,18 @@ def load(path: str | Path) -> Config:
         for r in routing.get("rules", [])
     ]
     default_tier = routing.get("default", next(iter(tiers)))
+    classifier = None
+    if "classifier" in routing:
+        raw_classifier = routing["classifier"]
+        classifier = Classifier(target=target(raw_classifier), hard_tier=raw_classifier["hard_tier"])
 
-    for tier, targets in tiers.items():
-        for t in targets:
-            if t.upstream not in upstreams:
-                raise ValueError(f"tier {tier!r} uses unknown upstream {t.upstream!r}")
-    for name in (default_tier, *(r.tier for r in rules)):
+    targets = [(tier, t) for tier, ts in tiers.items() for t in ts]
+    if classifier:
+        targets.append(("classifier", classifier.target))
+    for tier, t in targets:
+        if t.upstream not in upstreams:
+            raise ValueError(f"{tier!r} uses unknown upstream {t.upstream!r}")
+    for name in (default_tier, *(r.tier for r in rules), *([classifier.hard_tier] if classifier else [])):
         if name not in tiers:
             raise ValueError(f"unknown tier {name!r}")
 
@@ -105,6 +117,7 @@ def load(path: str | Path) -> Config:
         tiers=tiers,
         rules=rules,
         default_tier=default_tier,
+        classifier=classifier,
         daily_budget=raw.get("budget", {}).get("daily_usd"),
         cache_ttl=raw.get("cache", {}).get("ttl_seconds", 0),
         db_path=raw.get("database", "switchyard.db"),

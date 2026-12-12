@@ -19,7 +19,7 @@ create table if not exists cache (key text primary key, ts real, body text);
 ADDED_COLUMNS = {"provider": "text", "finish_reason": "text"}
 
 MODEL_COLUMNS = (
-    "model", "requests", "cache_hits", "errors", "truncated",
+    "tier", "model", "requests", "cache_hits", "errors", "truncated",
     "prompt_tokens", "completion_tokens", "cost", "avg_latency_ms",
 )
 PROVIDER_COLUMNS = ("model", "provider", "requests", "truncated", "truncated_rate", "avg_latency_ms", "cost")
@@ -52,11 +52,11 @@ class Store:
     def stats(self) -> list[dict]:
         rows = self.db.execute(
             """
-            select model, count(*), sum(cached), sum(status != 200), coalesce(sum(finish_reason = 'length'), 0),
+            select tier, model, count(*), sum(cached), sum(status != 200), coalesce(sum(finish_reason = 'length'), 0),
                    sum(prompt_tokens), sum(completion_tokens),
                    round(sum(cost), 6), cast(avg(latency_ms) as integer)
             from requests where ts >= ?
-            group by model order by sum(cost) desc
+            group by tier, model order by sum(cost) desc
             """,
             (midnight_utc(),),
         ).fetchall()

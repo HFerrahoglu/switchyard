@@ -31,8 +31,16 @@ routing:
   rules:
     - tier: strong
       min_tokens: 12000
-    - tier: strong
-      keywords: [refactor, architecture, debug, prove]
+  # Requests that match no rule are labelled easy or hard by a cheap model;
+  # hard ones go to hard_tier. Keep reasoning off so the answer is one token.
+  classifier:
+    upstream: openrouter
+    model: deepseek/deepseek-v4.1-flash-1017
+    price: {input: 0.078, output: 0.235}
+    hard_tier: strong
+    extra:
+      reasoning: {enabled: false}
+      provider: {data_collection: deny}
 
 budget:
   daily_usd: 2.0
