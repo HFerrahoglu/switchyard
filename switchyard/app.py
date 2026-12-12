@@ -113,7 +113,9 @@ def create_app(cfg: Config, client: httpx.AsyncClient | None = None) -> FastAPI:
             raise HTTPException(429, "daily budget exhausted")
 
         stream = bool(body.get("stream"))
-        cacheable = not stream and cfg.cache_ttl > 0 and request.headers.get("x-switchyard-cache") != "bypass"
+        cache_mode = request.headers.get("x-switchyard-cache")
+        deterministic = body.get("temperature") == 0 or cache_mode == "force"
+        cacheable = not stream and cfg.cache_ttl > 0 and deterministic and cache_mode != "bypass"
         key = store.cache_key(tier, body)
         if cacheable and (hit := store.cache_get(key, cfg.cache_ttl)):
             model = hit.get("model", "")

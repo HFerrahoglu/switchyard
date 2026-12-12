@@ -10,7 +10,7 @@ Point any OpenAI client (the `openai` SDK, OpenCode, Cline, ...) at it and use `
 - **Fallback**: each tier is an ordered list of targets. Connection errors, timeouts, 429s and 5xx move on to the next one; 4xx errors are returned as-is.
 - **Any OpenAI-compatible upstream**: OpenRouter, a self-hosted vLLM server, Ollama. Per-target `extra` fields are merged into the request body, e.g. OpenRouter provider preferences.
 - **Streaming**: SSE is relayed untouched, and token usage is read from the final chunk.
-- **Cache**: identical non-streaming requests are answered from SQLite.
+- **Cache**: identical non-streaming requests with `temperature: 0` are answered from SQLite. Sampled requests are never cached unless the client asks for it.
 - **Spend tracking**: per-request cost from configured prices, a daily budget and a `/stats` endpoint.
 
 ## Quick start
@@ -30,7 +30,7 @@ curl http://127.0.0.1:8080/v1/chat/completions \
 
 Response headers show what happened: `x-switchyard-tier`, `x-switchyard-model` and `x-switchyard-cache`.
 
-Set `SWITCHYARD_API_KEY` to require `Authorization: Bearer <key>` on requests. Send `x-switchyard-cache: bypass` to skip the cache for one request.
+Set `SWITCHYARD_API_KEY` to require `Authorization: Bearer <key>` on requests. Send `x-switchyard-cache: force` to cache a request regardless of temperature, or `x-switchyard-cache: bypass` to skip the cache.
 
 ## Configuration
 

@@ -91,19 +91,29 @@ def test_returns_502_when_every_target_fails(make):
     assert len(calls) == 2
 
 
-def test_identical_requests_are_served_from_cache(make):
+def test_identical_deterministic_requests_are_served_from_cache(make):
     client, calls = make(ok, cache_ttl=60)
-    first = client.post(URL, json=ask())
-    second = client.post(URL, json=ask())
+    first = client.post(URL, json=ask(temperature=0))
+    second = client.post(URL, json=ask(temperature=0))
     assert second.headers["x-switchyard-cache"] == "hit"
     assert second.json() == first.json()
     assert len(calls) == 1
 
 
-def test_cache_can_be_bypassed(make):
+def test_sampled_requests_are_not_cached(make):
     client, calls = make(ok, cache_ttl=60)
     client.post(URL, json=ask())
-    client.post(URL, json=ask(), headers={"x-switchyard-cache": "bypass"})
+    client.post(URL, json=ask())
+    client.post(URL, json=ask(temperature=0.7))
+    client.post(URL, json=ask(temperature=0.7))
+    assert len(calls) == 4
+
+
+def test_cache_can_be_forced_or_bypassed(make):
+    client, calls = make(ok, cache_ttl=60)
+    client.post(URL, json=ask(), headers={"x-switchyard-cache": "force"})
+    assert client.post(URL, json=ask(), headers={"x-switchyard-cache": "force"}).headers["x-switchyard-cache"] == "hit"
+    client.post(URL, json=ask(temperature=0), headers={"x-switchyard-cache": "bypass"})
     assert len(calls) == 2
 
 
