@@ -115,6 +115,24 @@ def test_failed_requests_are_left_out_of_paired_comparisons():
     assert mcnemar(rows, "fp8", "fp4")[:2] == (1, 0)
 
 
+def test_many_arms_are_compared_against_the_first_one():
+    rows = []
+    for arm, right in (("ref", True), ("x", False), ("y", True)):
+        rows += [{"id": f"p{i}", "problem": f"p{i}", "dataset": "d", "arm": arm, "error": None, "correct": right,
+                  "latency_s": 1.0, "completion_tokens": 10, "finish_reason": "stop"} for i in range(5)]
+    report = summarize(rows, "m", order=["ref", "x", "y"])
+    assert "Paired comparison against ref" in report
+    assert "**x, d**: -100.0 pp" in report
+    assert "**y, d**: +0.0 pp" in report
+
+
+def test_truncated_responses_are_counted():
+    rows = [{"id": "1", "dataset": "d", "arm": "a", "error": None, "correct": False, "latency_s": 1.0,
+             "completion_tokens": 8192, "finish_reason": "length", "provider": "P"}]
+    assert "| a | d | 1 | 0.0% |" in summarize(rows, "m")
+    assert "| 1 |\n" in summarize(rows, "m")
+
+
 def test_mcnemar_flags_one_sided_differences():
     rows = []
     for i in range(10):

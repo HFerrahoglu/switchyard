@@ -95,7 +95,11 @@ def paired_difference(rows: list[dict], a: str, b: str, iters: int = 4000, seed:
     return statistics.mean(diffs), boots[int(0.025 * iters)], boots[int(0.975 * iters) - 1]
 
 
-def summarize(rows: list[dict], model: str) -> str:
+def truncated(rows: list[dict]) -> int:
+    return sum(1 for r in rows if r.get("latency_s") is not None and r.get("finish_reason") == "length")
+
+
+def summarize(rows: list[dict], model: str, order: list[str] | None = None) -> str:
     reasoning = rows[0].get("reasoning", "off") if rows else "off"
     groups = defaultdict(list)
     for row in rows:
@@ -107,8 +111,8 @@ def summarize(rows: list[dict], model: str) -> str:
     lines = [
         f"Model: `{model}`, reasoning: {reasoning}",
         "",
-        "| arm | dataset | n | accuracy | 95% CI | errors | median latency (s) | avg completion tokens | cost ($) |",
-        "|---|---|---|---|---|---|---|---|---|",
+        "| arm | dataset | n | accuracy | 95% CI | errors | median latency (s) | avg completion tokens | cost ($) | truncated |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for (arm, dataset), group in sorted(groups.items()):
         done = [r for r in group if not r["error"]]
@@ -120,20 +124,26 @@ def summarize(rows: list[dict], model: str) -> str:
         cost = sum(r.get("cost") or 0 for r in done)
         lines.append(
             f"| {arm} | {dataset} | {len(group)} | {correct / len(group):.1%} | {low:.1%}–{high:.1%} "
-            f"| {len(group) - len(done)} | {latency:.1f} | {tokens:.0f} | {cost:.4f} |"
+            f"| {len(group) - len(done)} | {latency:.1f} | {tokens:.0f} | {cost:.4f} | {truncated(done)} |"
         )
 
-    arms = sorted({arm_of(row) for row in rows})
-    if len(arms) == 2:
-        a, b = arms
-        lines += ["", f"Paired comparison, {a} − {b}:", ""]
-        datasets = sorted({row["dataset"] for row in rows})
+    present = sorted({arm_of(row) for row in rows})
+    datasets = sorted({row["dataset"] for row in rows})
+    if len(present) == 2:
+        pairs = [tuple(present)]
+        lines += ["", f"Paired comparison, {present[0]} − {present[1]}:", ""]
+    else:
+        ordered = [a for a in order or [] if a in present] or present
+        pairs = [(arm, ordered[0]) for arm in ordered[1:]]
+        lines += ["", f"Paired comparison against {ordered[0]}:", ""]
+    for a, b in pairs:
         for dataset in [*datasets, "all"] if len(datasets) > 1 else datasets:
             subset = rows if dataset == "all" else [r for r in rows if r["dataset"] == dataset]
             only_a, only_b, p = mcnemar(subset, a, b)
             diff, low, high = paired_difference(subset, a, b)
+            label = dataset if len(pairs) == 1 else f"{a}, {dataset}"
             lines.append(
-                f"- **{dataset}**: {diff * 100:+.1f} pp (95% CI {low * 100:+.1f} to {high * 100:+.1f}); "
+                f"- **{label}**: {diff * 100:+.1f} pp (95% CI {low * 100:+.1f} to {high * 100:+.1f}); "
                 f"only {a} correct {only_a}, only {b} correct {only_b}, exact McNemar p = {p:.2f}"
             )
 
@@ -143,15 +153,17 @@ def summarize(rows: list[dict], model: str) -> str:
             providers[(arm_of(row), row["provider"])].append(row)
     lines += [
         "",
-        "| arm | provider | n | accuracy | median latency (s) | avg completion tokens |",
-        "|---|---|---|---|---|---|",
+        "| arm | provider | n | accuracy | median latency (s) | avg completion tokens | truncated |",
+        "|---|---|---|---|---|---|---|",
     ]
     for (arm, provider), group in sorted(providers.items(), key=lambda kv: (kv[0][0], -len(kv[1]))):
         accuracy = sum(bool(r.get("correct")) for r in group) / len(group)
         billed = [r for r in group if r.get("latency_s") is not None]
         latency = statistics.median(r["latency_s"] for r in billed) if billed else 0
         tokens = statistics.mean(r["completion_tokens"] for r in billed) if billed else 0
-        lines.append(f"| {arm} | {provider} | {len(group)} | {accuracy:.1%} | {latency:.1f} | {tokens:.0f} |")
+        lines.append(
+            f"| {arm} | {provider} | {len(group)} | {accuracy:.1%} | {latency:.1f} | {tokens:.0f} | {truncated(group)} |"
+        )
     return "\n".join(lines) + "\n"
 
 
@@ -303,7 +315,7 @@ def main() -> None:
     if args.report:
         rows = regrade([json.loads(line) for line in args.report.read_text(encoding="utf-8").splitlines()])
         args.report.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
-        report = summarize(rows, args.model)
+        report = summarize(rows, args.model, args.arms)
         args.report.with_suffix(".md").write_text(report, encoding="utf-8")
         print(report)
         return
@@ -320,7 +332,7 @@ def main() -> None:
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     name = f"{stamp}-{args.task}"
     (RESULTS / f"{name}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
-    report = summarize(rows, args.model)
+    report = summarize(rows, args.model, args.arms)
     (RESULTS / f"{name}.md").write_text(report, encoding="utf-8")
     print(report)
 
