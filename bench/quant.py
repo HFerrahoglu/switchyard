@@ -1,4 +1,4 @@
-"""Compare one OpenRouter model across provider quantizations on math word problems."""
+"""Compare one OpenRouter model across provider quantizations (or individual providers)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ import json
 import math
 import os
 import random
-import re
 import statistics
 import sys
 import time
@@ -18,16 +17,13 @@ from pathlib import Path
 
 import httpx
 
+from bench.tasks import GRADERS, Item, aime_items, code_items, extract_answer, longctx_items, math_items, normalize
+
+__all__ = ["extract_answer", "mcnemar", "normalize", "paired_difference", "summarize", "wilson"]
+
 ROOT = Path(__file__).resolve().parent.parent
-DATA = ROOT / "bench" / "data"
 RESULTS = ROOT / "bench" / "results"
 OPENROUTER = "https://openrouter.ai/api/v1/chat/completions"
-SOURCES = {
-    "gsm8k": "https://raw.githubusercontent.com/openai/grade-school-math/master/grade_school_math/data/test.jsonl",
-    "math500": "https://huggingface.co/datasets/HuggingFaceH4/MATH-500/resolve/main/test.jsonl",
-}
-SYSTEM = "Solve the problem. Finish with a last line in the form 'Answer: <integer>'."
-NUMBER = r"-?\d[\d,]*(?:\.\d+)?"
 RETRYABLE = {408, 429, 500, 502, 503, 504}
 
 
@@ -40,47 +36,12 @@ def load_env(path: Path = ROOT / ".env") -> None:
             os.environ.setdefault(key.strip(), value.strip().strip("'\""))
 
 
-def fetch(name: str) -> list[dict]:
-    path = DATA / f"{name}.jsonl"
-    if not path.exists():
-        DATA.mkdir(parents=True, exist_ok=True)
-        response = httpx.get(SOURCES[name], follow_redirects=True, timeout=60)
-        response.raise_for_status()
-        path.write_bytes(response.content)
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+def arm_of(row: dict) -> str:
+    return row.get("arm") or row["quant"]
 
 
-def problems(n_gsm8k: int, n_math: int, seed: int) -> list[dict]:
-    gsm8k = [
-        {"id": f"gsm8k/{i}", "dataset": "gsm8k", "question": r["question"],
-         "answer": r["answer"].split("####")[-1].strip().replace(",", "")}
-        for i, r in enumerate(fetch("gsm8k"))
-    ]
-    math500 = [
-        {"id": r["unique_id"], "dataset": "math500", "question": r["problem"], "answer": r["answer"].strip()}
-        for r in fetch("math500")
-        if re.fullmatch(r"-?\d+", r["answer"].strip())
-    ]
-    rng = random.Random(seed)
-    return rng.sample(gsm8k, min(n_gsm8k, len(gsm8k))) + rng.sample(math500, min(n_math, len(math500)))
-
-
-def normalize(value: str) -> str:
-    value = value.replace(",", "").strip()
-    try:
-        number = float(value)
-    except ValueError:
-        return value
-    return str(int(number)) if number.is_integer() else str(number)
-
-
-def extract_answer(text: str) -> str | None:
-    found = (
-        re.findall(rf"answer\W{{0,6}}(?:\\boxed\{{)?\s*({NUMBER})", text, flags=re.I)
-        or re.findall(rf"\\boxed\{{\s*({NUMBER})\s*\}}", text)
-        or re.findall(NUMBER, text)
-    )
-    return normalize(found[-1]) if found else None
+def problem_of(row: dict) -> str:
+    return row.get("problem") or row["id"]
 
 
 def wilson(correct: int, n: int, z: float = 1.96) -> tuple[float, float]:
@@ -96,12 +57,91 @@ def wilson(correct: int, n: int, z: float = 1.96) -> tuple[float, float]:
 def mcnemar(rows: list[dict], a: str, b: str) -> tuple[int, int, float]:
     results = defaultdict(dict)
     for row in rows:
-        results[row["id"]][row["quant"]] = bool(row.get("correct"))
+        results[(row["id"], row.get("sample", 0))][arm_of(row)] = bool(row.get("correct"))
     only_a = sum(1 for r in results.values() if r.get(a) and not r.get(b))
     only_b = sum(1 for r in results.values() if r.get(b) and not r.get(a))
     n = only_a + only_b
     tail = sum(math.comb(n, k) for k in range(min(only_a, only_b) + 1)) / 2**n if n else 0.5
     return only_a, only_b, min(1.0, 2 * tail)
+
+
+def paired_difference(rows: list[dict], a: str, b: str, iters: int = 4000, seed: int = 0) -> tuple[float, float, float]:
+    scores = defaultdict(lambda: defaultdict(list))
+    for row in rows:
+        scores[problem_of(row)][arm_of(row)].append(bool(row.get("correct")))
+    diffs = [
+        statistics.mean(s[a]) - statistics.mean(s[b])
+        for s in scores.values()
+        if s[a] and s[b]
+    ]
+    if not diffs:
+        return 0.0, 0.0, 0.0
+    rng = random.Random(seed)
+    boots = sorted(statistics.mean(rng.choices(diffs, k=len(diffs))) for _ in range(iters))
+    return statistics.mean(diffs), boots[int(0.025 * iters)], boots[int(0.975 * iters) - 1]
+
+
+def summarize(rows: list[dict], model: str) -> str:
+    reasoning = rows[0].get("reasoning", "off") if rows else "off"
+    groups = defaultdict(list)
+    for row in rows:
+        groups[(arm_of(row), row["dataset"])].append(row)
+        groups[(arm_of(row), "all")].append(row)
+    if len({row["dataset"] for row in rows}) == 1:
+        groups = {key: value for key, value in groups.items() if key[1] != "all"}
+
+    lines = [
+        f"Model: `{model}`, reasoning: {reasoning}",
+        "",
+        "| arm | dataset | n | accuracy | 95% CI | errors | median latency (s) | avg completion tokens | cost ($) |",
+        "|---|---|---|---|---|---|---|---|---|",
+    ]
+    for (arm, dataset), group in sorted(groups.items()):
+        done = [r for r in group if not r["error"]]
+        correct = sum(bool(r.get("correct")) for r in done)
+        low, high = wilson(correct, len(group))
+        billed = [r for r in done if r.get("latency_s") is not None]
+        latency = statistics.median(r["latency_s"] for r in billed) if billed else 0
+        tokens = statistics.mean(r["completion_tokens"] for r in billed) if billed else 0
+        cost = sum(r.get("cost") or 0 for r in done)
+        lines.append(
+            f"| {arm} | {dataset} | {len(group)} | {correct / len(group):.1%} | {low:.1%}–{high:.1%} "
+            f"| {len(group) - len(done)} | {latency:.1f} | {tokens:.0f} | {cost:.4f} |"
+        )
+
+    arms = sorted({arm_of(row) for row in rows})
+    if len(arms) == 2:
+        a, b = arms
+        lines += ["", f"Paired comparison, {a} − {b}:", ""]
+        for dataset in sorted({row["dataset"] for row in rows}):
+            subset = [r for r in rows if r["dataset"] == dataset]
+            only_a, only_b, p = mcnemar(subset, a, b)
+            diff, low, high = paired_difference(subset, a, b)
+            lines.append(
+                f"- **{dataset}**: {diff * 100:+.1f} pp (95% CI {low * 100:+.1f} to {high * 100:+.1f}); "
+                f"only {a} correct {only_a}, only {b} correct {only_b}, exact McNemar p = {p:.2f}"
+            )
+
+    providers = defaultdict(list)
+    for row in rows:
+        if row.get("provider"):
+            providers[(arm_of(row), row["provider"])].append(row)
+    lines += [
+        "",
+        "| arm | provider | n | accuracy | median latency (s) | avg completion tokens |",
+        "|---|---|---|---|---|---|",
+    ]
+    for (arm, provider), group in sorted(providers.items(), key=lambda kv: (kv[0][0], -len(kv[1]))):
+        accuracy = sum(bool(r.get("correct")) for r in group) / len(group)
+        billed = [r for r in group if r.get("latency_s") is not None]
+        latency = statistics.median(r["latency_s"] for r in billed) if billed else 0
+        tokens = statistics.mean(r["completion_tokens"] for r in billed) if billed else 0
+        lines.append(f"| {arm} | {provider} | {len(group)} | {accuracy:.1%} | {latency:.1f} | {tokens:.0f} |")
+    return "\n".join(lines) + "\n"
+
+
+def provider_for(arm: str) -> dict:
+    return {"only": [arm]} if "/" in arm else {"quantizations": [arm]}
 
 
 async def call(http: httpx.AsyncClient, body: dict) -> tuple[dict | None, str | None, float]:
@@ -124,122 +164,120 @@ async def call(http: httpx.AsyncClient, body: dict) -> tuple[dict | None, str | 
     return None, error, 0.0
 
 
-async def solve(http: httpx.AsyncClient, sem: asyncio.Semaphore, args, quant: str, problem: dict) -> dict:
-    body = {
-        "model": args.model,
-        "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": problem["question"]}],
-        "temperature": args.temperature,
-        "max_tokens": args.max_tokens,
-        "provider": {"quantizations": [quant]},
-        "usage": {"include": True},
+class Budget:
+    def __init__(self, limit: float | None) -> None:
+        self.limit = limit
+        self.spent = 0.0
+
+    def exhausted(self) -> bool:
+        return self.limit is not None and self.spent >= self.limit
+
+
+async def solve(http, sem, args, budget: Budget, grade, arm: str, sample: int, item: Item) -> list[dict]:
+    base = {
+        "problem": item.id, "dataset": item.dataset, "arm": arm, "sample": sample,
+        "reasoning": args.reasoning, "error": None,
     }
-    if args.reasoning != "off":
-        body["reasoning"] = {"effort": args.reasoning}
     async with sem:
-        data, error, latency = await call(http, body)
-    row = {
-        "id": problem["id"], "dataset": problem["dataset"], "quant": quant, "reasoning": args.reasoning,
-        "expected": problem["answer"], "error": error,
-    }
-    if data:
-        choice = data["choices"][0]
-        usage = data.get("usage") or {}
-        predicted = extract_answer(choice["message"].get("content") or "")
-        row |= {
-            "provider": data.get("provider"),
-            "predicted": predicted,
-            "correct": predicted == normalize(problem["answer"]),
-            "finish_reason": choice.get("finish_reason"),
-            "latency_s": round(latency, 2),
-            "prompt_tokens": usage.get("prompt_tokens", 0),
-            "completion_tokens": usage.get("completion_tokens", 0),
-            "reasoning_tokens": (usage.get("completion_tokens_details") or {}).get("reasoning_tokens", 0),
-            "cost": usage.get("cost", 0.0),
+        if budget.exhausted():
+            return [{**base, "id": item.id, "error": "budget"}]
+        body = {
+            "model": args.model,
+            "messages": item.messages,
+            "temperature": args.temperature,
+            "max_tokens": args.max_tokens,
+            "provider": provider_for(arm),
+            "usage": {"include": True},
         }
-    return row
+        if args.reasoning != "off":
+            body["reasoning"] = {"effort": args.reasoning}
+        data, error, latency = await call(http, body)
+
+    if not data:
+        return [{**base, "id": item.id, "error": error}]
+    usage = data.get("usage") or {}
+    budget.spent += usage.get("cost") or 0
+    choice = data["choices"][0]
+    graded = await asyncio.to_thread(grade, item, choice["message"].get("content") or "")
+    request = {
+        "provider": data.get("provider"),
+        "finish_reason": choice.get("finish_reason"),
+        "latency_s": round(latency, 2),
+        "prompt_tokens": usage.get("prompt_tokens", 0),
+        "completion_tokens": usage.get("completion_tokens", 0),
+        "reasoning_tokens": (usage.get("completion_tokens_details") or {}).get("reasoning_tokens", 0),
+        "cost": usage.get("cost", 0.0),
+    }
+    rows = []
+    for index, g in enumerate(graded):
+        billing = request if index == 0 else {**request, "latency_s": None, "cost": 0.0, "completion_tokens": 0}
+        rows.append({
+            **base, **billing, "id": g.id, "expected": None if args.task == "code" else str(item.expected),
+            "predicted": g.predicted, "correct": g.correct, "detail": g.detail,
+        })
+    return rows
 
 
-def summarize(rows: list[dict], model: str) -> str:
-    groups = defaultdict(list)
-    for row in rows:
-        groups[(row["quant"], row["dataset"])].append(row)
-        groups[(row["quant"], "all")].append(row)
-
-    lines = [
-        f"Model: `{model}`, reasoning: {rows[0].get('reasoning', 'off') if rows else 'off'}",
-        "",
-        "| quantization | dataset | n | accuracy | 95% CI | errors | median latency (s) | avg completion tokens | cost ($) |",
-        "|---|---|---|---|---|---|---|---|---|",
+def build_items(args) -> list[Item]:
+    if args.task == "math":
+        return math_items(args.gsm8k, args.math, args.seed)
+    if args.task == "aime":
+        return aime_items()[: args.limit]
+    if args.task == "code":
+        return code_items(args.limit)
+    return [
+        item
+        for tokens in args.context
+        for item in longctx_items(tokens, args.prompts, args.keys, args.seed, args.decoys)
     ]
-    for (quant, dataset), group in sorted(groups.items()):
-        done = [r for r in group if not r["error"]]
-        correct = sum(r["correct"] for r in done)
-        low, high = wilson(correct, len(group))
-        latency = statistics.median(r["latency_s"] for r in done) if done else 0
-        tokens = statistics.mean(r["completion_tokens"] for r in done) if done else 0
-        cost = sum(r["cost"] or 0 for r in done)
-        lines.append(
-            f"| {quant} | {dataset} | {len(group)} | {correct / len(group):.1%} | {low:.1%}–{high:.1%} "
-            f"| {len(group) - len(done)} | {latency:.1f} | {tokens:.0f} | {cost:.4f} |"
-        )
-
-    quants = sorted({row["quant"] for row in rows})
-    if len(quants) == 2:
-        a, b = quants
-        only_a, only_b, p = mcnemar(rows, a, b)
-        lines += [
-            "",
-            f"Paired on the same problems: only {a} correct {only_a}, only {b} correct {only_b}, "
-            f"exact McNemar p = {p:.2f}.",
-        ]
-
-    providers = defaultdict(list)
-    for row in rows:
-        if row.get("provider"):
-            providers[(row["quant"], row["provider"])].append(row)
-    lines += [
-        "",
-        "| quantization | provider | n | accuracy | median latency (s) | avg completion tokens |",
-        "|---|---|---|---|---|---|",
-    ]
-    for (quant, provider), group in sorted(providers.items(), key=lambda kv: (kv[0][0], -len(kv[1]))):
-        accuracy = sum(r["correct"] for r in group) / len(group)
-        latency = statistics.median(r["latency_s"] for r in group)
-        tokens = statistics.mean(r["completion_tokens"] for r in group)
-        lines.append(f"| {quant} | {provider} | {len(group)} | {accuracy:.1%} | {latency:.1f} | {tokens:.0f} |")
-    return "\n".join(lines) + "\n"
 
 
 async def run(args) -> list[dict]:
     key = os.environ.get("OPENROUTER_API_KEY")
     if not key:
         raise SystemExit("OPENROUTER_API_KEY is not set; add it to .env")
-    items = problems(args.gsm8k, args.math, args.seed)
+    items = build_items(args)
+    grade = GRADERS[args.task]
     sem = asyncio.Semaphore(args.concurrency)
+    budget = Budget(args.max_cost)
     headers = {"Authorization": f"Bearer {key}", "X-Title": "switchyard-bench"}
     async with httpx.AsyncClient(headers=headers, timeout=args.timeout) as http:
-        tasks = [solve(http, sem, args, quant, p) for quant in args.quant for p in items]
+        tasks = [
+            solve(http, sem, args, budget, grade, arm, sample, item)
+            for sample in range(args.samples)
+            for arm in args.arms
+            for item in items
+        ]
         rows = []
         for i, task in enumerate(asyncio.as_completed(tasks), 1):
-            rows.append(await task)
-            print(f"\r{i}/{len(tasks)}", end="", flush=True)
+            rows.extend(await task)
+            print(f"\r{i}/{len(tasks)}  ${budget.spent:.3f}", end="", flush=True)
     print()
     return rows
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--task", choices=["math", "aime", "code", "longctx"], default="math")
     parser.add_argument("--model", default="deepseek/deepseek-v4.1-flash-1017")
-    parser.add_argument("--quant", nargs="+", default=["fp8", "fp4"])
-    parser.add_argument("--gsm8k", type=int, default=100, help="GSM8K problems to sample")
-    parser.add_argument("--math", type=int, default=100, help="integer-answer MATH-500 problems to sample")
+    parser.add_argument("--arms", "--quant", nargs="+", default=["fp8", "fp4"],
+                        help="quantizations (fp8, fp4) or provider tags (deepinfra/fp8)")
+    parser.add_argument("--samples", type=int, default=1, help="samples per problem and arm")
+    parser.add_argument("--gsm8k", type=int, default=100, help="math task: GSM8K problems to sample")
+    parser.add_argument("--math", type=int, default=100, help="math task: integer-answer MATH-500 problems to sample")
+    parser.add_argument("--limit", type=int, help="aime and code tasks: use only the first N problems")
+    parser.add_argument("--context", type=int, nargs="+", default=[32_000, 128_000], help="longctx task: prompt sizes in tokens")
+    parser.add_argument("--prompts", type=int, default=40, help="longctx task: prompts per size")
+    parser.add_argument("--keys", type=int, default=4, help="longctx task: keys asked per prompt")
+    parser.add_argument("--decoys", type=int, default=0, help="longctx task: near-miss keys added per asked key")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--reasoning", choices=["off", "low", "medium", "high"], default="off")
     parser.add_argument("--temperature", type=float, default=0.6)
     parser.add_argument("--max-tokens", type=int, default=8192)
+    parser.add_argument("--max-cost", type=float, help="stop sending requests after this many USD")
     parser.add_argument("--concurrency", type=int, default=8)
     parser.add_argument("--timeout", type=float, default=300)
-    parser.add_argument("--dry-run", action="store_true", help="load the problems and exit")
+    parser.add_argument("--dry-run", action="store_true", help="build the items and exit")
     parser.add_argument("--report", type=Path, help="rebuild the report from an existing results .jsonl")
     args = parser.parse_args()
 
@@ -253,16 +291,18 @@ def main() -> None:
 
     load_env()
     if args.dry_run:
-        items = problems(args.gsm8k, args.math, args.seed)
-        print(f"{len(items)} problems x {len(args.quant)} quantizations = {len(items) * len(args.quant)} requests")
+        items = build_items(args)
+        total = len(items) * len(args.arms) * args.samples
+        print(f"{len(items)} items x {len(args.arms)} arms x {args.samples} samples = {total} requests")
         return
 
     rows = asyncio.run(run(args))
     RESULTS.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-    (RESULTS / f"{stamp}-quant.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    name = f"{stamp}-{args.task}"
+    (RESULTS / f"{name}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
     report = summarize(rows, args.model)
-    (RESULTS / f"{stamp}-quant.md").write_text(report, encoding="utf-8")
+    (RESULTS / f"{name}.md").write_text(report, encoding="utf-8")
     print(report)
 
 

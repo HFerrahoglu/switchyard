@@ -1,6 +1,68 @@
 import pytest
 
-from bench.quant import extract_answer, mcnemar, normalize, summarize, wilson
+from bench.quant import extract_answer, mcnemar, normalize, paired_difference, summarize, wilson
+from bench.tasks import Item, extract_code, grade_longctx, longctx_items, run_code_check
+
+SPEC = {
+    "prompt": "from typing import List\n\ndef total(xs: List[int]) -> int:\n",
+    "reference": "from typing import List\n\ndef total(xs: List[int]) -> int:\n    return sum(xs)\n",
+    "entry_point": "total",
+    "test": "def check(candidate):\n    assert candidate([1, 2]) == 3\n",
+    "inputs": [[[1, 2, 3]], [[]], [[-5, 5]]],
+    "atol": 0,
+}
+
+
+def test_code_check_accepts_a_correct_solution():
+    assert run_code_check(SPEC, "def total(xs: List[int]) -> int:\n    return sum(xs)\n") == (True, "")
+
+
+def test_code_check_catches_failures_only_the_extra_inputs_reveal():
+    ok, reason = run_code_check(SPEC, "def total(xs):\n    return xs[0] + xs[1]\n")
+    assert not ok
+    assert reason.startswith("plus input")
+
+
+def test_code_check_times_out():
+    assert run_code_check(SPEC, "def total(xs):\n    while True:\n        pass\n", timeout=2) == (False, "timeout")
+
+
+def test_extract_code_takes_the_last_python_block():
+    text = "Idea:\n```python\nx = 1\n```\nFinal:\n```python\ndef f():\n    return 2\n```"
+    assert extract_code(text) == "def f():\n    return 2\n"
+
+
+def test_longctx_items_hit_the_requested_size():
+    item = longctx_items(10_000, 1, 4, seed=0)[0]
+    assert item.dataset == "kv-10k"
+    assert len(item.expected) == 4
+    assert all(key in item.messages[0]["content"] for key in item.expected)
+
+
+def test_longctx_decoys_differ_from_asked_keys_by_one_character():
+    item = longctx_items(2_000, 1, 2, seed=0, decoys=3)[0]
+    lines = item.messages[0]["content"].splitlines()
+    for key in item.expected:
+        close = [line[:8] for line in lines if len(line) > 9 and line[8] == ":" and line[:8] != key
+                 and sum(a != b for a, b in zip(line[:8], key)) == 1]
+        assert len(close) == 3
+
+
+def test_longctx_grading_is_per_key():
+    item = Item("kv/0", "kv-1k", [], {"aa": "000001", "bb": "000002"}, {"depth": {"aa": 0.1, "bb": 0.9}})
+    graded = grade_longctx(item, 'Sure: {"aa": "000001", "bb": "999999"}')
+    assert [g.correct for g in graded] == [True, False]
+
+
+def test_paired_difference_clusters_by_problem():
+    rows = []
+    for p in range(20):
+        for sample in range(2):
+            rows.append({"id": f"p{p}", "problem": f"p{p}", "arm": "a", "sample": sample, "correct": True})
+            rows.append({"id": f"p{p}", "problem": f"p{p}", "arm": "b", "sample": sample, "correct": p % 2 == 0})
+    diff, low, high = paired_difference(rows, "a", "b")
+    assert diff == pytest.approx(0.5)
+    assert low < 0.5 < high
 
 
 @pytest.mark.parametrize(
