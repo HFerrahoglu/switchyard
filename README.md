@@ -11,7 +11,7 @@ Point any OpenAI client (the `openai` SDK, OpenCode, Cline, ...) at it and use `
 - **Any OpenAI-compatible upstream**: OpenRouter, a self-hosted vLLM server, Ollama. Per-target `extra` fields are merged into the request body, e.g. OpenRouter provider preferences.
 - **Streaming**: SSE is relayed untouched, and token usage is read from the final chunk.
 - **Cache**: identical non-streaming requests with `temperature: 0` are answered from SQLite. Sampled requests are never cached unless the client asks for it.
-- **Spend tracking**: per-request cost from configured prices, a daily budget and a `/stats` endpoint.
+- **Spend and quality tracking**: per-request cost from configured prices, a daily budget, and a `/stats` endpoint that also reports which provider served each model and how often responses were cut off at the token limit (`finish_reason: length`).
 
 ## Quick start
 
@@ -48,7 +48,7 @@ See [`config.example.yaml`](config.example.yaml). Rules are checked in order and
 |---|---|---|
 | POST | `/v1/chat/completions` | OpenAI chat completions, streaming or not |
 | GET | `/v1/models` | `auto` plus the configured tiers |
-| GET | `/stats` | today's spend, broken down by model |
+| GET | `/stats` | today's spend and truncation counts by model, and by serving provider |
 | GET | `/healthz` | liveness check |
 
 ## Benchmark: does fp4 hurt quality?
@@ -150,7 +150,7 @@ uv run pytest
 - [x] Benchmark: the same model served by fp4 and fp8 providers on OpenRouter
 - [x] Repeat the fp4 / fp8 comparison on coding, long reasoning and long context
 - [x] Pin individual providers on the same problems
-- [ ] Record `finish_reason` in the gateway and show truncation rates per model and provider in `/stats`
+- [x] Record `finish_reason` in the gateway and show truncation rates per model and provider in `/stats`
 - [ ] Rerun the reasoning-heavy tasks with larger token budgets and more prompts per provider
 - [ ] Benchmark: routing savings compared with always using the strong tier
 - [ ] Self-hosted vLLM upstream on RunPod

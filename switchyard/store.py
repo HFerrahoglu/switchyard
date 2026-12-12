@@ -10,15 +10,19 @@ SCHEMA = """
 create table if not exists requests (
     ts real, tier text, upstream text, model text,
     prompt_tokens integer, completion_tokens integer, cost real,
-    latency_ms integer, status integer, cached integer
+    latency_ms integer, status integer, cached integer,
+    provider text, finish_reason text
 );
 create table if not exists cache (key text primary key, ts real, body text);
 """
 
-STATS_COLUMNS = (
-    "model", "requests", "cache_hits", "errors",
+ADDED_COLUMNS = {"provider": "text", "finish_reason": "text"}
+
+MODEL_COLUMNS = (
+    "model", "requests", "cache_hits", "errors", "truncated",
     "prompt_tokens", "completion_tokens", "cost", "avg_latency_ms",
 )
+PROVIDER_COLUMNS = ("model", "provider", "requests", "truncated", "truncated_rate", "avg_latency_ms", "cost")
 
 
 def midnight_utc() -> float:
@@ -29,6 +33,11 @@ class Store:
     def __init__(self, path: str) -> None:
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.executescript(SCHEMA)
+        existing = {row[1] for row in self.db.execute("pragma table_info(requests)")}
+        for column, kind in ADDED_COLUMNS.items():
+            if column not in existing:
+                self.db.execute(f"alter table requests add column {column} {kind}")
+        self.db.commit()
 
     def log(self, **row) -> None:
         cols = ", ".join(row)
@@ -43,7 +52,7 @@ class Store:
     def stats(self) -> list[dict]:
         rows = self.db.execute(
             """
-            select model, count(*), sum(cached), sum(status != 200),
+            select model, count(*), sum(cached), sum(status != 200), sum(finish_reason = 'length'),
                    sum(prompt_tokens), sum(completion_tokens),
                    round(sum(cost), 6), cast(avg(latency_ms) as integer)
             from requests where ts >= ?
@@ -51,7 +60,19 @@ class Store:
             """,
             (midnight_utc(),),
         ).fetchall()
-        return [dict(zip(STATS_COLUMNS, row)) for row in rows]
+        return [dict(zip(MODEL_COLUMNS, row)) for row in rows]
+
+    def provider_stats(self) -> list[dict]:
+        rows = self.db.execute(
+            """
+            select model, provider, count(*), sum(finish_reason = 'length'),
+                   round(avg(finish_reason = 'length'), 4), cast(avg(latency_ms) as integer), round(sum(cost), 6)
+            from requests where ts >= ? and provider is not null and status = 200
+            group by model, provider order by model, count(*) desc
+            """,
+            (midnight_utc(),),
+        ).fetchall()
+        return [dict(zip(PROVIDER_COLUMNS, row)) for row in rows]
 
     @staticmethod
     def cache_key(tier: str, body: dict) -> str:

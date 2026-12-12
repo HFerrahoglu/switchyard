@@ -160,6 +160,55 @@ def test_unknown_model_is_rejected_before_any_upstream_call(make):
     assert not calls
 
 
+def test_truncation_and_provider_are_recorded(make):
+    def handler(request):
+        body = completion(json.loads(request.content)["model"])
+        body["provider"] = "DeepInfra"
+        body["choices"][0]["finish_reason"] = "length"
+        return httpx.Response(200, json=body)
+
+    client, _ = make(handler)
+    client.post(URL, json=ask())
+    client.post(URL, json=ask())
+    stats = client.get("/stats").json()
+    assert stats["models"][0]["truncated"] == 2
+    assert stats["providers"] == [{
+        "model": "small", "provider": "DeepInfra", "requests": 2, "truncated": 2,
+        "truncated_rate": 1.0, "avg_latency_ms": stats["providers"][0]["avg_latency_ms"],
+        "cost": pytest.approx(0.004),
+    }]
+
+
+def test_stream_records_finish_reason_and_provider(make):
+    chunks = [
+        {"provider": "Morph", "choices": [{"delta": {"content": "hi"}}]},
+        {"provider": "Morph", "choices": [{"delta": {}, "finish_reason": "stop"}]},
+        {"provider": "Morph", "choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 2}},
+    ]
+    sse = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
+    client, _ = make(lambda req: httpx.Response(200, text=sse, headers={"content-type": "text/event-stream"}))
+    with client.stream("POST", URL, json=ask(stream=True)) as r:
+        "".join(r.iter_text())
+    provider = client.get("/stats").json()["providers"][0]
+    assert (provider["provider"], provider["truncated"]) == ("Morph", 0)
+
+
+def test_old_databases_gain_the_new_columns(tmp_path):
+    import sqlite3
+
+    from switchyard.store import Store
+
+    path = tmp_path / "old.db"
+    old = sqlite3.connect(path)
+    old.execute("create table requests (ts real, tier text, upstream text, model text, prompt_tokens integer, "
+                "completion_tokens integer, cost real, latency_ms integer, status integer, cached integer)")
+    old.commit()
+    old.close()
+    store = Store(str(path))
+    store.log(ts=0.0, tier="t", upstream="u", model="m", prompt_tokens=0, completion_tokens=0, cost=0.0,
+              latency_ms=0, status=200, cached=0, provider="P", finish_reason="stop")
+
+
 def test_stats_group_spend_by_model(make):
     client, _ = make(lambda req: httpx.Response(503) if req.url.host == "primary" else ok(req))
     client.post(URL, json=ask())

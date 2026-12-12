@@ -20,6 +20,16 @@ def authorized(header: str, api_key: str) -> bool:
     return hmac.compare_digest(header.encode(), f"Bearer {api_key}".encode())
 
 
+def merge(seen: dict, chunk: dict) -> dict:
+    """Fold a completion or a streamed chunk into what we log: usage, finish reason and serving provider."""
+    seen["usage"] = chunk.get("usage") or seen.get("usage")
+    seen["provider"] = chunk.get("provider") or seen.get("provider")
+    for choice in chunk.get("choices") or []:
+        if choice.get("finish_reason"):
+            seen["finish_reason"] = choice["finish_reason"]
+    return seen
+
+
 def meta(tier: str, model: str, cache: str = "miss") -> dict:
     return {"x-switchyard-tier": tier, "x-switchyard-model": model, "x-switchyard-cache": cache}
 
@@ -44,11 +54,13 @@ def create_app(cfg: Config, client: httpx.AsyncClient | None = None) -> FastAPI:
         url = f"{up.base_url}/chat/completions"
         return http.build_request("POST", url, json=payload, headers=headers, timeout=up.timeout)
 
-    def record(tier: str, target: Target, status: int, started: float, usage: dict | None = None) -> None:
-        usage = usage or {}
+    def record(tier: str, target: Target, status: int, started: float, outcome: dict | None = None) -> None:
+        outcome = outcome or {}
+        usage = outcome.get("usage") or {}
         prompt, completion = usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0)
         store.log(
             ts=time.time(), tier=tier, upstream=target.upstream, model=target.model,
+            provider=outcome.get("provider"), finish_reason=outcome.get("finish_reason"),
             prompt_tokens=prompt, completion_tokens=completion, cost=target.cost(prompt, completion),
             latency_ms=int((time.perf_counter() - started) * 1000), status=status, cached=0,
         )
@@ -72,18 +84,18 @@ def create_app(cfg: Config, client: httpx.AsyncClient | None = None) -> FastAPI:
         raise HTTPException(502, detail={"error": "all upstreams failed", "attempts": errors})
 
     async def relay(response: httpx.Response, tier: str, target: Target, started: float):
-        usage = None
+        seen: dict = {}
         try:
             async for line in response.aiter_lines():
                 if line.startswith("data: {"):
                     try:
-                        usage = json.loads(line[6:]).get("usage") or usage
+                        merge(seen, json.loads(line[6:]))
                     except json.JSONDecodeError:
                         pass
                 yield line + "\n"
         finally:
             await response.aclose()
-            record(tier, target, response.status_code, started, usage)
+            record(tier, target, response.status_code, started, seen)
 
     @app.get("/healthz")
     async def healthz():
@@ -100,6 +112,7 @@ def create_app(cfg: Config, client: httpx.AsyncClient | None = None) -> FastAPI:
             "spent_today": round(store.spent_today(), 6),
             "daily_budget": cfg.daily_budget,
             "models": store.stats(),
+            "providers": store.provider_stats(),
         }
 
     @app.post("/v1/chat/completions")
@@ -140,17 +153,17 @@ def create_app(cfg: Config, client: httpx.AsyncClient | None = None) -> FastAPI:
 
         content = await response.aread()
         await response.aclose()
-        usage = None
+        seen: dict = {}
         if response.status_code == 200:
             try:
                 data = json.loads(content)
             except ValueError:
                 data = None
             if isinstance(data, dict):
-                usage = data.get("usage")
+                merge(seen, data)
                 if cacheable:
                     store.cache_put(key, data)
-        record(tier, target, response.status_code, started, usage)
+        record(tier, target, response.status_code, started, seen)
         return Response(
             content,
             status_code=response.status_code,
