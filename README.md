@@ -51,6 +51,32 @@ See [`config.example.yaml`](config.example.yaml). Rules are checked in order and
 | GET | `/stats` | today's spend, broken down by model |
 | GET | `/healthz` | liveness check |
 
+## Benchmark: does fp4 hurt quality?
+
+OpenRouter serves the same open-weight model from many providers at different precisions, and the fp4 endpoints are usually the cheapest. To see what that costs in quality, I ran DeepSeek V4.1 Flash (1017) on all 1,319 GSM8K test problems and the 311 MATH-500 problems with integer answers: once through fp8-only providers and once through fp4-only providers, using OpenRouter's `provider.quantizations` filter.
+
+|  | fp8 | fp4 |
+|---|---|---|
+| Accuracy, all 1,630 problems | 96.6% (95.6–97.4) | 96.4% (95.4–97.2) |
+| GSM8K | 97.3% | 97.0% |
+| MATH-500, integer answers | 93.9% | 93.6% |
+| Median latency | 1.3 s | 1.1 s |
+| Cost of the run | $0.250 | $0.195 |
+
+95% Wilson intervals in brackets. Run on 12 Dec 2026, temperature 0.6, the model's default non-reasoning mode, one sample per problem.
+
+- **No measurable quality difference.** On the same problems, 8 were solved only through fp8 and 4 only through fp4 (exact McNemar p = 0.39).
+- **fp4 was 22% cheaper** and had a lower median latency.
+- **Limits:** one model, math problems with short answers, reasoning off. OpenRouter spread the requests over 7 fp4 and 12 fp8 providers, so this compares the two pools, not individual providers. Long reasoning chains, code or long contexts may behave differently.
+
+Full report with the per-provider breakdown: [`bench/results/20261212-023706-quant.md`](bench/results/20261212-023706-quant.md). Raw per-request results are in the matching `.jsonl`.
+
+```bash
+uv run python bench/quant.py --gsm8k 1319 --math 311 --concurrency 16
+```
+
+The script reads `OPENROUTER_API_KEY` from the environment or a `.env` file.
+
 ## Development
 
 ```bash
@@ -59,7 +85,8 @@ uv run pytest
 
 ## Roadmap
 
+- [x] Benchmark: the same model served by fp4 and fp8 providers on OpenRouter
+- [ ] Repeat the fp4 / fp8 comparison with reasoning enabled and on coding tasks
 - [ ] Benchmark: routing savings compared with always using the strong tier
-- [ ] Benchmark: the same model served by fp4 and fp8 providers on OpenRouter
 - [ ] Self-hosted vLLM upstream on RunPod
 - [ ] LLM-based difficulty classifier
