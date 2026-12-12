@@ -106,6 +106,28 @@ What this shows:
 
 Reports: [AIME](bench/results/20261212-032231-aime.md), [HumanEval+](bench/results/20261212-032038-code.md), [retrieval](bench/results/20261212-032653-longctx.md). These three runs cost $1.32 in total.
 
+### Pinning individual providers
+
+Since the provider seemed to matter more than the precision, I pinned six providers with `provider.only` and sent each the same 20 retrieval prompts (128k tokens, 12 keys with 5 decoys each). I also tried DeepSeek's own endpoint as a reference, but my account's data policy blocks it, since that endpoint may keep prompts.
+
+| Provider | Precision | Accuracy | Prompts truncated (of 20) | Wrong values |
+|---|---|---|---|---|
+| Pearl Research | fp4 | 95.0% | 1 | 0 |
+| InferenceNet | fp8 | 93.3% | 1 | 4 |
+| StepFun | fp8 | 90.0% | 2 | 0 |
+| DeepInfra | fp8 | 89.0% | 2 | 0 |
+| Relace | fp4 | 79.2% | 4 | 2 |
+| Morph | fp8 | 75.0% | 5 | 0 |
+
+Accuracy is over 240 keys per provider (228 for DeepInfra, which failed one prompt with a provider error).
+
+- **Precision does not predict quality here.** The two fp4 providers came first and fifth.
+- **Truncation again explains most of the spread,** and it clusters on a few prompts: one prompt hit the 8,192-token limit on 4 of the 6 providers, another on 3. Part of it is how hard the model finds a prompt, with provider-to-provider variation on top.
+- **Every wrong value belonged to a decoy key** one character away from the asked key: 4 through InferenceNet, 2 through Relace. These are real retrieval errors, but too few to compare providers.
+- **20 prompts cannot rank providers.** Bootstrap intervals over prompts are about ±15–25 points. Per-key McNemar tests report p < 0.01 for some pairs only because they treat the 12 keys of one prompt as independent.
+
+For a gateway the practical lesson is to measure the specific providers you pin, give reasoning models a generous token budget, and track `finish_reason: length` as its own failure mode. Report: [`bench/results/20261212-035229-longctx.md`](bench/results/20261212-035229-longctx.md). This run cost $1.07.
+
 ```bash
 uv run python -m bench.quant --task math --gsm8k 1319 --math 311 --concurrency 16
 uv run python -m bench.quant --task math --gsm8k 0 --math 311 --reasoning high --max-tokens 16384 --concurrency 16
@@ -127,8 +149,9 @@ uv run pytest
 
 - [x] Benchmark: the same model served by fp4 and fp8 providers on OpenRouter
 - [x] Repeat the fp4 / fp8 comparison on coding, long reasoning and long context
-- [ ] Pin individual providers on the same problems; the provider effect looks larger than the precision effect
-- [ ] Rerun the reasoning-heavy tasks with larger token budgets and track truncation separately
+- [x] Pin individual providers on the same problems
+- [ ] Record `finish_reason` in the gateway and show truncation rates per model and provider in `/stats`
+- [ ] Rerun the reasoning-heavy tasks with larger token budgets and more prompts per provider
 - [ ] Benchmark: routing savings compared with always using the strong tier
 - [ ] Self-hosted vLLM upstream on RunPod
 - [ ] LLM-based difficulty classifier

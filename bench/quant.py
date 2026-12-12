@@ -127,7 +127,7 @@ def summarize(rows: list[dict], model: str, order: list[str] | None = None) -> s
             f"| {len(group) - len(done)} | {latency:.1f} | {tokens:.0f} | {cost:.4f} | {truncated(done)} |"
         )
 
-    present = sorted({arm_of(row) for row in rows})
+    present = sorted({arm_of(row) for row in rows if not row.get("error")})
     datasets = sorted({row["dataset"] for row in rows})
     if len(present) == 2:
         pairs = [tuple(present)]

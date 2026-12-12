@@ -134,6 +134,14 @@ def test_arms_map_to_quantization_filters_or_pinned_providers():
     assert provider_for("deepseek") == {"only": ["deepseek"]}
 
 
+def test_reference_arm_without_any_answers_is_skipped():
+    rows = [{"id": f"p{i}", "problem": f"p{i}", "dataset": "d", "arm": "dead", "error": "no endpoint"} for i in range(3)]
+    for arm in ("a", "b", "c"):
+        rows += [{"id": f"p{i}", "problem": f"p{i}", "dataset": "d", "arm": arm, "error": None, "correct": True,
+                  "latency_s": 1.0, "completion_tokens": 10, "finish_reason": "stop"} for i in range(3)]
+    assert "Paired comparison against a" in summarize(rows, "m", order=["dead", "a", "b", "c"])
+
+
 def test_truncated_responses_are_counted():
     rows = [{"id": "1", "dataset": "d", "arm": "a", "error": None, "correct": False, "latency_s": 1.0,
              "completion_tokens": 8192, "finish_reason": "length", "provider": "P"}]
