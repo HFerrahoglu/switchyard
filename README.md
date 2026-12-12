@@ -83,12 +83,39 @@ I repeated the comparison on the 311 MATH-500 problems with `reasoning: {effort:
 
 Again no difference: one problem was solved only through fp8 and none only through fp4. The catch is that the model kept its reasoning short even at high effort, and accuracy matched the non-reasoning run, so this still does not test long reasoning chains. Report: [`bench/results/20261212-025041-quant.md`](bench/results/20261212-025041-quant.md).
 
+### Harder tests: long reasoning, code and long context
+
+Short math answers may simply be too easy to show a difference, so I added three tasks where precision loss is more likely to hurt:
+
+| Task | n per arm | fp8 | fp4 | fp4 − fp8, paired |
+|---|---|---|---|---|
+| AIME 2024 + 2025, reasoning effort high, 2 samples | 120 | 99.2% | 97.5% | −1.7 pp (95% CI −4.2 to 0.0), McNemar p = 0.50 |
+| HumanEval+, 2 samples | 328 | 90.9% | 92.7% | +1.8 pp (−0.6 to +4.3), p = 0.21 |
+| Key/value retrieval in 128k-token prompts | 360 | 90.0% | 86.4% | −3.6 pp (−14.2 to +6.7), p = 0.05 |
+
+- **HumanEval+** runs each answer against the original tests and then against every HumanEval+ input (about 1,000 per problem), comparing outputs with the reference solution.
+- **Key/value retrieval** hides 12 keys in about 12,800 random `key: value` records. Each asked key has 5 decoys that differ from it by one character. All 30 prompts are generated from a fixed seed, so both arms see the same ones.
+- **Paired intervals** come from a bootstrap over problems (over prompts for retrieval), so repeated samples and the 12 keys of one prompt are not counted as independent evidence. McNemar does count them separately, which is why its p-value for retrieval looks much stronger than the interval.
+
+What this shows:
+
+- **No consistent quality difference.** The sign flips between tasks and no interval excludes zero.
+- **Failures were almost all truncation, not wrong answers.** Every AIME miss hit the 32k-token limit before answering. In the retrieval task, every failed key but one came from responses cut off at 8,192 tokens while the model was still reasoning; the exception was a single wrong value. Truncation happened 7 times through fp4 and 4 times through fp8 across these two tasks: a hint worth checking, too few to call.
+- **Providers differ more than precisions.** On the same retrieval task, accuracy was 50% and 71% through StepFun and DeepInfra but 100% through Morph, InferenceNet and Doubleword, all of them fp8. The model wrote about 1,600 to 4,900 tokens on average depending on the provider. Routing gave providers different prompts, so this still needs a pinned-provider run.
+- **Caveats.** AIME 2024 and 2025 are near the ceiling for this model and are likely in its training data. While building these tasks I found and fixed two grading bugs (an AIME answer stored as `336^\circ`, and HumanEval tests that call helper functions defined in the prompt). I discarded a first retrieval run because its 2,048-token cap truncated most answers.
+
+Reports: [AIME](bench/results/20261212-032231-aime.md), [HumanEval+](bench/results/20261212-032038-code.md), [retrieval](bench/results/20261212-032653-longctx.md). These three runs cost $1.32 in total.
+
 ```bash
-uv run python bench/quant.py --gsm8k 1319 --math 311 --concurrency 16
-uv run python bench/quant.py --gsm8k 0 --math 311 --reasoning high --max-tokens 16384 --concurrency 16
+uv run python -m bench.quant --task math --gsm8k 1319 --math 311 --concurrency 16
+uv run python -m bench.quant --task math --gsm8k 0 --math 311 --reasoning high --max-tokens 16384 --concurrency 16
+uv run python -m bench.quant --task aime --samples 2 --reasoning high --max-tokens 32000 --timeout 1500 --concurrency 24
+uv run python -m bench.quant --task code --samples 2 --max-tokens 4096 --concurrency 16
+uv run python -m bench.quant --task longctx --context 128000 --prompts 30 --keys 12 --decoys 5 --seed 1 \
+    --temperature 0 --max-tokens 8192 --concurrency 8
 ```
 
-The script reads `OPENROUTER_API_KEY` from the environment or a `.env` file.
+The script reads `OPENROUTER_API_KEY` from the environment or a `.env` file. Use `--arms deepinfra/fp8 relace/fp4` to compare individual providers instead of quantization pools, and `--max-cost` to cap spending. The code task runs model-written code locally in a subprocess with a timeout; run it in a container if that worries you.
 
 ## Development
 
@@ -99,7 +126,9 @@ uv run pytest
 ## Roadmap
 
 - [x] Benchmark: the same model served by fp4 and fp8 providers on OpenRouter
-- [ ] Repeat the fp4 / fp8 comparison on coding tasks and on problems that need long reasoning
+- [x] Repeat the fp4 / fp8 comparison on coding, long reasoning and long context
+- [ ] Pin individual providers on the same problems; the provider effect looks larger than the precision effect
+- [ ] Rerun the reasoning-heavy tasks with larger token budgets and track truncation separately
 - [ ] Benchmark: routing savings compared with always using the strong tier
 - [ ] Self-hosted vLLM upstream on RunPod
 - [ ] LLM-based difficulty classifier
