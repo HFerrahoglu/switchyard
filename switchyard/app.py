@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hmac
 import json
 import time
 from contextlib import asynccontextmanager
@@ -12,7 +13,11 @@ from .config import Config, Target
 from .router import pick_tier
 from .store import Store
 
-RETRYABLE = {408, 409, 425, 429, 500, 502, 503, 504}
+FALLTHROUGH = {401, 403, 408, 409, 425, 429, 500, 502, 503, 504}
+
+
+def authorized(header: str, api_key: str) -> bool:
+    return hmac.compare_digest(header.encode(), f"Bearer {api_key}".encode())
 
 
 def meta(tier: str, model: str, cache: str = "miss") -> dict:
@@ -58,7 +63,7 @@ def create_app(cfg: Config, client: httpx.AsyncClient | None = None) -> FastAPI:
                 errors.append(f"{target.model}: {type(exc).__name__}")
                 record(tier, target, 0, started)
                 continue
-            if response.status_code in RETRYABLE:
+            if response.status_code in FALLTHROUGH:
                 await response.aclose()
                 errors.append(f"{target.model}: HTTP {response.status_code}")
                 record(tier, target, response.status_code, started)
@@ -99,7 +104,7 @@ def create_app(cfg: Config, client: httpx.AsyncClient | None = None) -> FastAPI:
 
     @app.post("/v1/chat/completions")
     async def chat(request: Request):
-        if cfg.api_key and request.headers.get("authorization") != f"Bearer {cfg.api_key}":
+        if cfg.api_key and not authorized(request.headers.get("authorization", ""), cfg.api_key):
             raise HTTPException(401, "invalid api key")
         try:
             body = await request.json()

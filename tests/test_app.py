@@ -77,6 +77,11 @@ def test_falls_back_on_connection_error(make):
     assert client.post(URL, json=ask()).json()["model"] == "small-backup"
 
 
+def test_falls_back_when_an_upstream_rejects_its_key(make):
+    client, _ = make(lambda req: httpx.Response(401) if req.url.host == "primary" else ok(req))
+    assert client.post(URL, json=ask()).json()["model"] == "small-backup"
+
+
 def test_client_errors_are_returned_without_retry(make):
     client, calls = make(lambda req: httpx.Response(400, json={"error": "bad request"}))
     r = client.post(URL, json=ask())

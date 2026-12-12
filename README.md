@@ -7,7 +7,7 @@ Point any OpenAI client (the `openai` SDK, OpenCode, Cline, ...) at it and use `
 ## Features
 
 - **Tiered routing**: rules on prompt size, tool use and keywords pick a tier (`fast`, `strong`, ...). Clients can also ask for a tier by name.
-- **Fallback**: each tier is an ordered list of targets. Connection errors, timeouts, 429s and 5xx move on to the next one; 4xx errors are returned as-is.
+- **Fallback**: each tier is an ordered list of targets. Connection errors, timeouts, rejected upstream keys, 429s and 5xx move on to the next one; other 4xx errors mean the request itself is wrong and are returned as-is.
 - **Any OpenAI-compatible upstream**: OpenRouter, a self-hosted vLLM server, Ollama. Per-target `extra` fields are merged into the request body, e.g. OpenRouter provider preferences.
 - **Streaming**: SSE is relayed untouched, and token usage is read from the final chunk.
 - **Cache**: identical non-streaming requests with `temperature: 0` are answered from SQLite. Sampled requests are never cached unless the client asks for it.
