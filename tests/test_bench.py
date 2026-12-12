@@ -126,6 +126,14 @@ def test_many_arms_are_compared_against_the_first_one():
     assert "**y, d**: +0.0 pp" in report
 
 
+def test_arms_map_to_quantization_filters_or_pinned_providers():
+    from bench.quant import provider_for
+
+    assert provider_for("fp4") == {"quantizations": ["fp4"]}
+    assert provider_for("deepinfra/fp8") == {"only": ["deepinfra/fp8"]}
+    assert provider_for("deepseek") == {"only": ["deepseek"]}
+
+
 def test_truncated_responses_are_counted():
     rows = [{"id": "1", "dataset": "d", "arm": "a", "error": None, "correct": False, "latency_s": 1.0,
              "completion_tokens": 8192, "finish_reason": "length", "provider": "P"}]

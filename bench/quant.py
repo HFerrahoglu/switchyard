@@ -167,8 +167,11 @@ def summarize(rows: list[dict], model: str, order: list[str] | None = None) -> s
     return "\n".join(lines) + "\n"
 
 
+QUANTIZATIONS = {"int4", "int8", "fp4", "fp6", "fp8", "fp16", "bf16", "fp32", "unknown"}
+
+
 def provider_for(arm: str) -> dict:
-    return {"only": [arm]} if "/" in arm else {"quantizations": [arm]}
+    return {"quantizations": [arm]} if arm in QUANTIZATIONS else {"only": [arm]}
 
 
 async def call(http: httpx.AsyncClient, body: dict) -> tuple[dict | None, str | None, float]:
