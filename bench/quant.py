@@ -133,9 +133,14 @@ async def solve(http: httpx.AsyncClient, sem: asyncio.Semaphore, args, quant: st
         "provider": {"quantizations": [quant]},
         "usage": {"include": True},
     }
+    if args.reasoning != "off":
+        body["reasoning"] = {"effort": args.reasoning}
     async with sem:
         data, error, latency = await call(http, body)
-    row = {"id": problem["id"], "dataset": problem["dataset"], "quant": quant, "expected": problem["answer"], "error": error}
+    row = {
+        "id": problem["id"], "dataset": problem["dataset"], "quant": quant, "reasoning": args.reasoning,
+        "expected": problem["answer"], "error": error,
+    }
     if data:
         choice = data["choices"][0]
         usage = data.get("usage") or {}
@@ -148,6 +153,7 @@ async def solve(http: httpx.AsyncClient, sem: asyncio.Semaphore, args, quant: st
             "latency_s": round(latency, 2),
             "prompt_tokens": usage.get("prompt_tokens", 0),
             "completion_tokens": usage.get("completion_tokens", 0),
+            "reasoning_tokens": (usage.get("completion_tokens_details") or {}).get("reasoning_tokens", 0),
             "cost": usage.get("cost", 0.0),
         }
     return row
@@ -160,7 +166,7 @@ def summarize(rows: list[dict], model: str) -> str:
         groups[(row["quant"], "all")].append(row)
 
     lines = [
-        f"Model: `{model}`",
+        f"Model: `{model}`, reasoning: {rows[0].get('reasoning', 'off') if rows else 'off'}",
         "",
         "| quantization | dataset | n | accuracy | 95% CI | errors | median latency (s) | avg completion tokens | cost ($) |",
         "|---|---|---|---|---|---|---|---|---|",
@@ -193,13 +199,14 @@ def summarize(rows: list[dict], model: str) -> str:
             providers[(row["quant"], row["provider"])].append(row)
     lines += [
         "",
-        "| quantization | provider | n | accuracy | median latency (s) |",
-        "|---|---|---|---|---|",
+        "| quantization | provider | n | accuracy | median latency (s) | avg completion tokens |",
+        "|---|---|---|---|---|---|",
     ]
     for (quant, provider), group in sorted(providers.items(), key=lambda kv: (kv[0][0], -len(kv[1]))):
         accuracy = sum(r["correct"] for r in group) / len(group)
         latency = statistics.median(r["latency_s"] for r in group)
-        lines.append(f"| {quant} | {provider} | {len(group)} | {accuracy:.1%} | {latency:.1f} |")
+        tokens = statistics.mean(r["completion_tokens"] for r in group)
+        lines.append(f"| {quant} | {provider} | {len(group)} | {accuracy:.1%} | {latency:.1f} | {tokens:.0f} |")
     return "\n".join(lines) + "\n"
 
 
@@ -227,6 +234,7 @@ def main() -> None:
     parser.add_argument("--gsm8k", type=int, default=100, help="GSM8K problems to sample")
     parser.add_argument("--math", type=int, default=100, help="integer-answer MATH-500 problems to sample")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--reasoning", choices=["off", "low", "medium", "high"], default="off")
     parser.add_argument("--temperature", type=float, default=0.6)
     parser.add_argument("--max-tokens", type=int, default=8192)
     parser.add_argument("--concurrency", type=int, default=8)

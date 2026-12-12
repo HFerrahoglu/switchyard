@@ -58,4 +58,4 @@ def test_summary_counts_errors_as_wrong():
     ]
     report = summarize(rows, "m")
     assert "| fp8 | gsm8k | 2 | 50.0% |" in report
-    assert "| fp8 | A | 1 | 100.0% | 1.0 |" in report
+    assert "| fp8 | A | 1 | 100.0% | 1.0 | 100 |" in report
